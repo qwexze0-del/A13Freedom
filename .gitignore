@@ -19,3 +19,5 @@ Thumbs.db
 .xtool/
 build/
 *.ipa
+*.xcarchive
+*.xcodeproj

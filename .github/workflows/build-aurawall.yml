@@ -1,0 +1,67 @@
+name: Build AuraWall iOS App
+
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - "AuraWall/**"
+      - ".github/workflows/build-aurawall.yml"
+  workflow_dispatch:
+
+jobs:
+  aurawall-manifest-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run AuraWall Manifest Tests
+        working-directory: AuraWall
+        run: python -m unittest discover -s Tests -v
+
+  build-aurawall-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate AuraWall Xcode Project
+        working-directory: AuraWall
+        run: xcodegen generate --spec project.yml
+
+      - name: Archive Unsigned AuraWall Build
+        working-directory: AuraWall
+        run: |
+          xcodebuild clean archive \
+            -project AuraWall.xcodeproj \
+            -scheme AuraWall \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/AuraWall.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Package Unsigned AuraWall IPA
+        working-directory: AuraWall
+        run: |
+          mkdir -p "$PWD/build/Payload"
+          cp -R "$PWD/build/AuraWall.xcarchive/Products/Applications/AuraWall.app" "$PWD/build/Payload/"
+          cd "$PWD/build"
+          zip -r "AuraWall-Unsigned.ipa" Payload
+
+      - name: Upload AuraWall IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AuraWall-Unsigned-IPA
+          path: AuraWall/build/AuraWall-Unsigned.ipa
+          retention-days: 14
