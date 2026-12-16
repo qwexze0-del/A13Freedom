@@ -69,7 +69,8 @@ class Stage1Tests(unittest.TestCase):
     def test_cli_list_and_host_env(self) -> None:
         registry = build_default_registry()
         names = [m.name for m in registry.list_modules()]
-        self.assertEqual(names, ["host_env", "device_info"])
+        self.assertIn("host_env", names)
+        self.assertIn("device_info", names)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -93,6 +94,9 @@ class Stage1Tests(unittest.TestCase):
                     "ProductVersion": "26.3.1",
                 }
 
+            async def get_developer_mode_status(self) -> bool:
+                return True
+
             async def close(self) -> None:
                 self.closed = True
 
@@ -106,10 +110,11 @@ class Stage1Tests(unittest.TestCase):
             self.assertFalse(autopair)
             return fake_lockdown
 
-        serial, conn_type, values = asyncio.run(_fetch_lockdown_values(fake_list, fake_create, None))
+        serial, conn_type, values, dev_mode = asyncio.run(_fetch_lockdown_values(fake_list, fake_create, None))
         self.assertEqual(serial, "00008030-MOCK")
         self.assertEqual(conn_type, "USB")
         self.assertEqual(values["ProductType"], "iPhone12,1")
+        self.assertTrue(dev_mode)
         self.assertTrue(fake_lockdown.closed)
 
 

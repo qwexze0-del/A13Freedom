@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
-import inspect
 import platform
 import shutil
 import subprocess
 import sys
 from typing import Any
 
+from Core.usb_lockdown import connect_lockdown, maybe_await, select_usb_device
 from Modules.registry import ModuleContext, ResearchModule
 from Shared.constants import TARGET_DEVICE
 from Shared.models import DeviceSnapshot, ModuleResult
@@ -97,7 +97,12 @@ class HostEnvironmentModule(ResearchModule):
         )
 
 
-def _extract_snapshot(serial: str, connection_type: str, values: dict[str, Any]) -> DeviceSnapshot:
+def _extract_snapshot(
+    serial: str,
+    connection_type: str,
+    values: dict[str, Any],
+    developer_mode_enabled: bool | None = None,
+) -> DeviceSnapshot:
     """Map raw lockdownd dictionary keys into a typed DeviceSnapshot."""
     tracked_keys = {
         "DeviceName",
@@ -124,61 +129,46 @@ def _extract_snapshot(serial: str, connection_type: str, values: dict[str, Any])
         build_version=str(values.get("BuildVersion", "Unknown")),
         cpu_architecture=str(values.get("CPUArchitecture", "Unknown")),
         connection_type=connection_type,
+        developer_mode_enabled=developer_mode_enabled,
         password_protected=values.get("PasswordProtected"),
         extra=extra,
     )
-
-
-async def _maybe_await(value: Any) -> Any:
-    """Resolve both synchronous values and awaitable coroutines."""
-    if inspect.isawaitable(value):
-        return await value
-    return value
 
 
 async def _fetch_lockdown_values(
     list_devices_fn: Any,
     create_usbmux_fn: Any,
     udid: str | None,
-) -> tuple[str, str, dict[str, Any]] | tuple[str, str, str]:
-    """Query usbmuxd and lockdownd for device identity and read-only values."""
-    devices = await _maybe_await(list_devices_fn())
-    if not devices:
-        return ("none", "", {})
-
-    selected = devices[0]
-    if udid:
-        matching = [d for d in devices if getattr(d, "serial", None) == udid]
-        if not matching:
-            return ("missing_udid", udid, {})
-        selected = matching[0]
-
-    serial = str(getattr(selected, "serial", "unknown"))
-    conn_type = str(getattr(selected, "connection_type", "USB"))
-
-    # Try reusing an existing local/usbmux pair record first; on Windows, Apple's
-    # proprietary usbmuxd rejects SavePairRecord (Number: 22) even after the local
-    # cache plist in ~/.pymobiledevice3 has been written during autopair.
+) -> tuple[str, str, dict[str, Any], bool | None]:
+    """Query usbmuxd and lockdownd for device identity, Developer Mode, and values."""
     try:
-        lockdown = await _maybe_await(create_usbmux_fn(serial=serial, autopair=False))
-    except Exception:
-        try:
-            lockdown = await _maybe_await(create_usbmux_fn(serial=serial, autopair=True))
-        except Exception as exc:
-            if "SavePairRecord" not in str(exc):
-                raise
-            lockdown = await _maybe_await(create_usbmux_fn(serial=serial, autopair=False))
+        selection = await select_usb_device(list_devices_fn, udid=udid)
+    except LookupError:
+        return ("missing_udid", udid or "", {}, None)
 
+    if selection is None:
+        return ("none", "", {}, None)
+
+    serial, conn_type = selection
+    lockdown = await connect_lockdown(create_usbmux_fn, serial)
     try:
         if hasattr(lockdown, "get_value"):
-            raw_values = await _maybe_await(lockdown.get_value())
+            raw_values = await maybe_await(lockdown.get_value())
         else:
             raw_values = getattr(lockdown, "all_values", {})
-        return (serial, conn_type, dict(raw_values))
+
+        dev_mode: bool | None = None
+        if hasattr(lockdown, "get_developer_mode_status"):
+            try:
+                dev_mode = bool(await maybe_await(lockdown.get_developer_mode_status()))
+            except Exception:
+                dev_mode = None
+
+        return (serial, conn_type, dict(raw_values), dev_mode)
     finally:
         close_fn = getattr(lockdown, "close", None)
         if callable(close_fn):
-            await _maybe_await(close_fn())
+            await maybe_await(close_fn())
 
 
 class DeviceProbeModule(ResearchModule):
@@ -201,7 +191,7 @@ class DeviceProbeModule(ResearchModule):
             )
 
         try:
-            serial, conn_type, values = asyncio.run(
+            serial, conn_type, values, dev_mode = asyncio.run(
                 _fetch_lockdown_values(list_devices, create_using_usbmux, context.udid)
             )
         except Exception as exc:
@@ -229,7 +219,12 @@ class DeviceProbeModule(ResearchModule):
                 summary=f"Device with UDID {conn_type} not found.",
             )
 
-        snapshot = _extract_snapshot(serial=serial, connection_type=conn_type, values=values)
+        snapshot = _extract_snapshot(
+            serial=serial,
+            connection_type=conn_type,
+            values=values,
+            developer_mode_enabled=dev_mode,
+        )
         warnings: list[str] = []
         if not snapshot.matches_target_hardware():
             warnings.append(

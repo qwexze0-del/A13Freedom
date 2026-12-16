@@ -17,6 +17,8 @@ class ModuleContext:
     workspace_root: Path
     logger: DiagnosticLogger
     udid: str | None = None
+    target_file: Path | None = None
+    pull_latest: bool = False
 
 
 class ResearchModule(ABC):

@@ -11,13 +11,16 @@ from DeviceInfo.host_probe import DeviceProbeModule, HostEnvironmentModule
 from Diagnostics.logger import DiagnosticLogger
 from Modules.registry import ModuleContext, ModuleRegistry
 from Shared.models import ModuleResult
+from SystemAnalysis.modules import CrashReportAnalysisModule, MachOAnalysisModule
 
 
 def build_default_registry() -> ModuleRegistry:
-    """Create and populate the default Stage 1 module registry."""
+    """Create and populate the default module registry."""
     registry = ModuleRegistry()
     registry.register(HostEnvironmentModule())
     registry.register(DeviceProbeModule())
+    registry.register(MachOAnalysisModule())
+    registry.register(CrashReportAnalysisModule())
     return registry
 
 
@@ -35,6 +38,8 @@ def _build_parser() -> argparse.ArgumentParser:
     target.add_argument("--module", help="Name of a single module to run")
     target.add_argument("--all", action="store_true", help="Run all registered modules")
     run_parser.add_argument("--udid", help="Optional target device UDID")
+    run_parser.add_argument("--file", type=Path, help="Optional input file for analysis modules")
+    run_parser.add_argument("--pull-latest", action="store_true", help="Pull latest .ips report over USB")
     run_parser.add_argument("--export", type=Path, help="Save JSON report to file")
     return parser
 
@@ -63,7 +68,13 @@ def main(argv: Sequence[str] | None = None, workspace_root: Path | None = None) 
         return 0
 
     logger = DiagnosticLogger(log_file=root / "logs" / "a13freedom.jsonl", echo=True)
-    context = ModuleContext(workspace_root=root, logger=logger, udid=args.udid)
+    context = ModuleContext(
+        workspace_root=root,
+        logger=logger,
+        udid=args.udid,
+        target_file=args.file,
+        pull_latest=args.pull_latest,
+    )
 
     if args.all:
         results = registry.run_all(context)
