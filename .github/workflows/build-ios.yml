@@ -1,0 +1,60 @@
+name: Build A13Freedom iOS App
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  python-host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run Python Unit Tests
+        run: python -m unittest discover -s Tests -v
+
+  build-ios-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        run: xcodegen generate --spec project.yml
+
+      - name: Archive Unsigned iOS Build
+        run: |
+          xcodebuild clean archive \
+            -project A13Freedom.xcodeproj \
+            -scheme A13Freedom \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$PWD/build/A13Freedom.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER=""
+
+      - name: Package Unsigned IPA
+        run: |
+          mkdir -p "$PWD/build/Payload"
+          cp -R "$PWD/build/A13Freedom.xcarchive/Products/Applications/A13Freedom.app" "$PWD/build/Payload/"
+          cd "$PWD/build"
+          zip -r "A13Freedom-Unsigned.ipa" Payload
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13Freedom-Unsigned-IPA
+          path: build/A13Freedom-Unsigned.ipa
+          retention-days: 14

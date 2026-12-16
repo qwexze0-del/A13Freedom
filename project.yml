@@ -1,0 +1,46 @@
+name: A13Freedom
+options:
+  bundleIdPrefix: com.a13freedom
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+targets:
+  A13Freedom:
+    type: application
+    platform: iOS
+    sources:
+      - path: Core
+        excludes:
+          - "**/*.py"
+      - path: Shared
+        excludes:
+          - "**/*.py"
+      - path: Diagnostics
+        excludes:
+          - "**/*.py"
+      - path: Modules
+        excludes:
+          - "**/*.py"
+      - path: DeviceInfo
+        excludes:
+          - "**/*.py"
+      - path: SystemAnalysis
+        excludes:
+          - "**/*.py"
+      - path: SecurityResearch
+        excludes:
+          - "**/*.py"
+      - path: Interface
+        excludes:
+          - "**/*.py"
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.a13freedom.research
+        INFOPLIST_FILE: Interface/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: Core/A13Freedom-Bridging-Header.h
+        ENABLE_BITCODE: NO
