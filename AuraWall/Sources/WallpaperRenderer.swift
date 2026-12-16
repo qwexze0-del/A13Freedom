@@ -82,7 +82,7 @@ enum WallpaperRenderer {
             let x = CGFloat((sin(seed * 12.9898) * 0.5 + 0.5)) * size.width
             let y = CGFloat((cos(seed * 78.233) * 0.5 + 0.5)) * size.height
             let twinkle = 0.35 + 0.65 * (0.5 + 0.5 * sin(t * 2.2 + seed * 5.0))
-            let radius = CGFloat(1.0 + (i % 3)) * (size.width / 420.0)
+            let radius = CGFloat(1.0 + Double(i % 3)) * (size.width / 420.0)
             ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: CGFloat(twinkle) * alphaScale * 0.7))
             ctx.fillEllipse(in: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2))
         }

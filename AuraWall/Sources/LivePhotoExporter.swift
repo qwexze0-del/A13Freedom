@@ -70,6 +70,166 @@ enum LivePhotoExporter {
         try await saveToPhotoLibrary(imageURL: jpgURL, videoURL: movURL)
     }
 
+    static func exportVideo(
+        sourceURL: URL,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard auth == .authorized || auth == .limited else {
+            throw LivePhotoExportError.photoAccessDenied
+        }
+
+        let assetID = UUID().uuidString
+        let tempDir = FileManager.default.temporaryDirectory
+        let movURL = tempDir.appendingPathComponent("aurawall_vid_\(assetID).mov")
+        let jpgURL = tempDir.appendingPathComponent("aurawall_vid_\(assetID).jpg")
+
+        try? FileManager.default.removeItem(at: movURL)
+        try? FileManager.default.removeItem(at: jpgURL)
+        defer {
+            try? FileManager.default.removeItem(at: movURL)
+            try? FileManager.default.removeItem(at: jpgURL)
+        }
+
+        let asset = AVURLAsset(url: sourceURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw LivePhotoExportError.writerSetupFailed("В выбранном файле нет видеодорожки.")
+        }
+
+        let duration = try await asset.load(.duration)
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let maxDuration = CMTime(seconds: 3.0, preferredTimescale: 600)
+        let clipDuration = CMTimeMinimum(duration, maxDuration)
+        guard clipDuration.seconds > 0.1 else {
+            throw LivePhotoExportError.writerSetupFailed("Видео слишком короткое.")
+        }
+
+        try await writeStillImageFromAsset(asset: asset, to: jpgURL, assetIdentifier: assetID)
+        onProgress(0.15)
+
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: .zero, duration: clipDuration)
+        let readerOutputSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+        ]
+        let readerOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: readerOutputSettings)
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else {
+            throw LivePhotoExportError.writerSetupFailed("Не удалось прочитать видеодорожку.")
+        }
+        reader.add(readerOutput)
+
+        let writer = try AVAssetWriter(outputURL: movURL, fileType: .mov)
+        let idItem = AVMutableMetadataItem()
+        idItem.key = AVMetadataKey.quickTimeMetadataKeyContentIdentifier as NSString
+        idItem.keySpace = .quickTimeMetadata
+        idItem.value = assetID as NSString
+        idItem.dataType = kCMMetadataBaseDataType_UTF8 as String
+        writer.metadata = [idItem]
+
+        let width = max(2, Int(abs(naturalSize.width)))
+        let height = max(2, Int(abs(naturalSize.height)))
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
+        ]
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = preferredTransform
+        guard writer.canAdd(videoInput) else {
+            throw LivePhotoExportError.writerSetupFailed("Не удалось настроить кодирование H.264.")
+        }
+        writer.add(videoInput)
+
+        let metaAdaptor = try attachStillImageMetadataTrack(to: writer)
+
+        guard reader.startReading() else {
+            throw LivePhotoExportError.writerSetupFailed(reader.error?.localizedDescription ?? "Reader failed")
+        }
+        guard writer.startWriting() else {
+            throw LivePhotoExportError.writerSetupFailed(writer.error?.localizedDescription ?? "Writer failed")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let stillItem = AVMutableMetadataItem()
+        stillItem.key = "com.apple.quicktime.still-image-time" as NSString
+        stillItem.keySpace = .quickTimeMetadata
+        stillItem.value = 0 as NSNumber
+        stillItem.dataType = kCMMetadataBaseDataType_SInt8 as String
+        metaAdaptor.append(
+            AVTimedMetadataGroup(
+                items: [stillItem],
+                timeRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 30))
+            )
+        )
+        metaAdaptor.assetWriterInput.markAsFinished()
+
+        let totalSec = max(0.1, clipDuration.seconds)
+        while reader.status == .reading {
+            if !videoInput.isReadyForMoreMediaData {
+                try await Task.sleep(nanoseconds: 10_000_000)
+                continue
+            }
+            guard let sample = readerOutput.copyNextSampleBuffer() else {
+                break
+            }
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if !videoInput.append(sample) {
+                throw LivePhotoExportError.writerSetupFailed(writer.error?.localizedDescription ?? "Sample append failed")
+            }
+            let frac = min(0.98, 0.15 + 0.80 * (pts.seconds / totalSec))
+            onProgress(frac)
+        }
+
+        if reader.status == .failed {
+            throw LivePhotoExportError.writerSetupFailed(reader.error?.localizedDescription ?? "Read failed")
+        }
+
+        videoInput.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting {
+                continuation.resume()
+            }
+        }
+        if writer.status != .completed {
+            throw LivePhotoExportError.writerSetupFailed(writer.error?.localizedDescription ?? "Finish failed")
+        }
+
+        onProgress(1.0)
+        try await saveToPhotoLibrary(imageURL: jpgURL, videoURL: movURL)
+    }
+
+    private static func writeStillImageFromAsset(asset: AVAsset, to url: URL, assetIdentifier: String) async throws {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+
+        let cgImage: CGImage = try await withCheckedThrowingContinuation { continuation in
+            generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: .zero)]) { _, image, _, _, error in
+                if let image {
+                    continuation.resume(returning: image)
+                } else {
+                    continuation.resume(throwing: error ?? LivePhotoExportError.imageEncodingFailed)
+                }
+            }
+        }
+
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw LivePhotoExportError.imageEncodingFailed
+        }
+        let properties: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.94,
+            kCGImagePropertyMakerAppleDictionary: ["17": assetIdentifier]
+        ]
+        CGImageDestinationAddImage(dest, cgImage, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw LivePhotoExportError.imageEncodingFailed
+        }
+    }
+
     private static func renderCGImage(config: WallpaperConfig, time: Double) -> CGImage? {
         let space = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
