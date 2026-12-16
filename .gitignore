@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Logs & generated reports
+logs/
+reports/
+*.jsonl
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Builds / Xcode SDK extracts
+.xtool/
+build/
+*.ipa
